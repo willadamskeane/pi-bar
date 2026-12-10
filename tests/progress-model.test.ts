@@ -501,7 +501,7 @@ test("changing models cancels old-provider jobs and uses the new model without r
 	assert.strictEqual(h.ctx.model, h.mainModel);
 });
 
-test("progress summaries prefer the session model over a pin and the fast-model list", async (t) => {
+test("local providers prefer the session model over a pin and the fast-model list", async (t) => {
 	const pending: Array<{ model: string; finish(text: string): void }> = [];
 	const stream = (item: Model<any>, _context: unknown) => {
 		const events = createAssistantMessageEventStream();
@@ -525,7 +525,9 @@ test("progress summaries prefer the session model over a pin and the fast-model 
 	};
 	registerApiProvider({ api: API, stream, streamSimple: stream }, SOURCE);
 	writeJson(config, { progressModel: ANTHROPIC });
-	const h = harness([model("chat-provider", "chat-model"), gpt, haiku]);
+	const localModel = model("ai-workstation", "Inkling-2-Mini");
+	const h = harness([localModel, gpt, haiku]);
+	h.ctx.model = localModel;
 	t.after(async () => {
 		await h.shutdown();
 		for (const request of pending) request.finish("Reviewing cleanup");
@@ -534,10 +536,77 @@ test("progress summaries prefer the session model over a pin and the fast-model 
 	await h.start();
 	await h.emit("before_agent_start", { prompt: "Session model task" });
 	await waitFor(() => pending.length === 1);
-	assert.equal(pending[0].model, "chat-provider/chat-model", "the loaded session model serves the summary");
-	assert.deepEqual(h.authRequests, ["chat-provider/chat-model"], "the pinned and fast models are not resolved");
+	assert.equal(pending[0].model, "ai-workstation/Inkling-2-Mini", "the loaded local session model serves the summary");
+	assert.deepEqual(h.authRequests, ["ai-workstation/Inkling-2-Mini"], "the pinned and fast models are not resolved");
 	pending[0].finish("Reviewing session model task");
 	await waitFor(() => h.workingMessage() === "Reviewing session model task");
+});
+
+test("cloud providers honor progressModel pin and fast models before falling back to the session model", async (t) => {
+	const pending: Array<{ model: string; finish(text: string): void }> = [];
+	const stream = (item: Model<any>, _context: unknown) => {
+		const events = createAssistantMessageEventStream();
+		let finished = false;
+		pending.push({
+			model: `${item.provider}/${item.id}`,
+			finish: (text) => {
+				if (finished) return;
+				finished = true;
+				events.push({
+					type: "done", reason: "stop",
+					message: assistant(makeUsage(), {
+						api: API, provider: item.provider, model: item.id,
+						content: [{ type: "text", text }],
+					}),
+				});
+				events.end();
+			},
+		});
+		return events;
+	};
+	registerApiProvider({ api: API, stream, streamSimple: stream }, SOURCE);
+	const neon = model("google-ai-ultra", "gemini-4-neon");
+	const flashLite = model("google-ai-ultra", "gemini-3.5-flash-lite");
+
+	// With an explicit pin on a cloud session, the pin wins over the frontier model.
+	writeJson(config, { progressModel: OPENAI });
+	const pinned = harness([neon, flashLite, gpt, haiku]);
+	pinned.ctx.model = neon;
+	t.after(async () => {
+		await pinned.shutdown();
+		for (const request of pending) request.finish("Reviewing cleanup");
+		unregisterApiProviders(SOURCE);
+	});
+	await pinned.start();
+	await pinned.emit("before_agent_start", { prompt: "Pinned cloud task" });
+	await waitFor(() => pending.length === 1);
+	assert.equal(pending[0].model, OPENAI, "cloud session uses explicit progressModel pin");
+	pending[0].finish("Reviewing pinned task");
+	await waitFor(() => pinned.workingMessage() === "Reviewing pinned task");
+
+	// On Auto, a cloud session picks a fast model instead of the frontier session model.
+	writeJson(config, { progressModel: "auto" });
+	const auto = harness([neon, flashLite, haiku]);
+	auto.ctx.model = neon;
+	t.after(async () => { await auto.shutdown(); });
+	await auto.start();
+	await auto.emit("before_agent_start", { prompt: "Auto cloud task" });
+	await waitFor(() => pending.length === 2);
+	assert.equal(pending[1].model, "google-ai-ultra/gemini-3.5-flash-lite", "auto picks fast model for cloud session");
+	pending[1].finish("Reviewing auto task");
+	await waitFor(() => auto.workingMessage() === "Reviewing auto task");
+
+	// When no pin or fast model exists, cloud sessions still fall back to the active session model.
+	const loneModel = model("custom-cloud", "custom-model");
+	const lone = harness([loneModel]);
+	lone.ctx.model = loneModel;
+	t.after(async () => { await lone.shutdown(); });
+	await lone.start();
+	await lone.emit("before_agent_start", { prompt: "Fallback cloud task" });
+	await waitFor(() => pending.length === 3);
+	assert.equal(pending[2].model, "custom-cloud/custom-model", "falls back to session model when no fast model exists");
+	pending[2].finish("Reviewing fallback task");
+	await waitFor(() => lone.workingMessage() === "Reviewing fallback task");
 });
 
 test("the active task replaces the working row text and leaves the footer single-line", async (t) => {
