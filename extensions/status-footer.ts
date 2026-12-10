@@ -501,14 +501,27 @@ export function resolveProgressModelPreference(cwd: string): ProgressModelPrefer
 }
 
 // Fallback order optimizes for low latency + low cost first. The progress
-// update path does not need reasoning quality; codex/gpt-5.4-mini is fastest
-// in practice.
+// update path does not need reasoning quality; fast lite/mini/haiku models
+// avoid burning frontier quota or timing out on slow reasoning turns.
 const FAST_PROGRESS_MODELS: readonly ProgressModelPreference[] = [
+	{ provider: "google-ai-ultra", id: "gemini-3.5-flash-lite" },
+	{ provider: "openai-codex", id: "gpt-6-luna" },
 	{ provider: "openai-codex", id: "gpt-5.4-mini" },
 	{ provider: "openai-codex", id: "gpt-5.3-codex-spark" },
+	{ provider: "anthropic", id: "claude-haiku-5-5" },
 	{ provider: "anthropic", id: "claude-haiku-4-5" },
 	{ provider: "anthropic", id: "claude-haiku-4-5-20251001" },
 ];
+
+// Local single-slot or pooled self-hosted providers where switching to a
+// different model for a progress blurb could force a GPU unload/reload.
+const LOCAL_SESSION_PROVIDERS = new Set([
+	"ai-workstation",
+	"songe",
+	"llama.cpp",
+	"ollama",
+	"lmstudio",
+]);
 
 function formatProgressModelKey(model: ProgressModelPreference | undefined): string {
 	return model ? `${model.provider}/${model.id}` : "auto";
@@ -587,12 +600,18 @@ async function getFastProgressModelAuth(
 	ctx: ExtensionContext,
 	configuredModel?: ProgressModelPreference,
 ): Promise<FastModelAuth | undefined> {
-	// Prefer the session's active model. A fixed fast model would make
-	// llama-swap unload the serving model and reload another one for every
-	// progress checkpoint; following the session model never triggers a swap.
-	// An explicit progressModel pin still acts as a fallback below.
+	// On local providers (llama-swap / ai-workstation / llama.cpp / ollama),
+	// prefer the active session model so checkpoints never trigger a GPU model
+	// unload/reload. On cloud providers, honor an explicit progressModel pin
+	// and FAST_PROGRESS_MODELS first so frontier models (Opus, Neon, Sol) do
+	// not burn quota or hit the 2s timeout on footer blurbs, falling back to
+	// the session model only when no cheaper model has credentials.
 	const sessionModel = ctx.model;
-	if (sessionModel) {
+	const preferSessionFirst = sessionModel
+		? LOCAL_SESSION_PROVIDERS.has(sessionModel.provider)
+		: false;
+
+	if (preferSessionFirst && sessionModel) {
 		const sessionAuth = await getModelAuth(ctx, {
 			provider: sessionModel.provider,
 			id: sessionModel.id,
@@ -611,6 +630,14 @@ async function getFastProgressModelAuth(
 		}
 		const auth = await getModelAuth(ctx, candidate);
 		if (auth) return auth;
+	}
+
+	if (!preferSessionFirst && sessionModel) {
+		const sessionAuth = await getModelAuth(ctx, {
+			provider: sessionModel.provider,
+			id: sessionModel.id,
+		});
+		if (sessionAuth) return sessionAuth;
 	}
 
 	return undefined;

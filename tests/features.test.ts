@@ -44,6 +44,7 @@ function harness(initialEntries: SessionEntry[] = [], statuses = new Map<string,
 	let branch = entries;
 	let reads = 0;
 	const notifications: string[] = [];
+	let latestWorkingMessage: string | undefined;
 	const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text };
 	const tui = { requestRender() {} };
 	const ctx = {
@@ -58,7 +59,7 @@ function harness(initialEntries: SessionEntry[] = [], statuses = new Map<string,
 		},
 		ui: {
 			notify: (message: string) => { notifications.push(message); },
-			setWorkingMessage: () => {},
+			setWorkingMessage: (message?: string) => { latestWorkingMessage = message; },
 			setFooter: (factory: Function | undefined) => {
 				footer?.dispose?.();
 				footer = factory?.(tui, theme, { getExtensionStatuses: () => statuses });
@@ -90,6 +91,7 @@ function harness(initialEntries: SessionEntry[] = [], statuses = new Map<string,
 		command: (args: string) => command.handler(args, ctx as ExtensionCommandContext),
 		complete: (prefix: string) => command.getArgumentCompletions!(prefix),
 		render: (width = 240) => footer!.render(width)[0],
+		workingMessage: () => latestWorkingMessage,
 		customRender: () => custom!.render(160).join("\n"),
 		input: (data: string) => custom!.handleInput!(data),
 		entries: () => entries,
@@ -434,7 +436,7 @@ test("custom before_agent_start events (subagent handoffs) record progress witho
 	await waitFor(() => pending.length === 1);
 	assert.match(JSON.stringify(requests.at(-1)), /custom \(subagent_result\): Array content result/);
 	pending.shift()!("stop");
-	await waitFor(() => h.render().includes("Reviewing footer metrics"));
+	await waitFor(() => h.workingMessage() === "Reviewing footer metrics");
 
 	// A text-less custom message (image-only content) resets the turn but sends no
 	// progress request.
@@ -444,7 +446,7 @@ test("custom before_agent_start events (subagent handoffs) record progress witho
 	});
 	for (let tick = 0; tick < 10; tick++) await nextTick();
 	assert.equal(pending.length, 0);
-	assert.doesNotMatch(h.render(), /Reviewing footer metrics/, "text-less custom messages clear the previous run's progress");
+	assert.doesNotMatch(String(h.workingMessage() ?? ""), /Reviewing footer metrics/, "text-less custom messages clear the previous run's progress");
 
 	// Unknown future event variants without a prompt also reset the turn without
 	// recording an empty user activity or requesting progress.

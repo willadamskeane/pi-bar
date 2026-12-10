@@ -4,12 +4,13 @@ Fork of [tianrendong/pi-bar](https://github.com/tianrendong/pi-bar) with two loc
 
 ## Patches on `main`
 
-1. **Progress summaries follow the session model** (`extensions/status-footer.ts`, `getFastProgressModelAuth`).
-   Upstream picks its progress-summary model from a fixed fast-model list (`openai-codex/*`, `anthropic/claude-haiku-*`).
-   When none of those have credentials, the progress segment stays empty. On a machine that only runs a local
-   llama-swap server, pinning a different model also forces the server to unload and reload between checkpoints.
-   The patch resolves auth from `ctx.model` first, so the summary rides the model already loaded, and a
-   `progressModel` pin (via `pi-bar.json`, `PI_BAR_PROGRESS_MODEL`, or `/bar`) becomes a fallback only.
+1. **Local sessions follow the session model; cloud sessions prefer fast models** (`extensions/status-footer.ts`, `getFastProgressModelAuth`).
+   On local providers (`ai-workstation`, `songe`, `llama.cpp`, `ollama`, `lmstudio`), pinning a different model forces
+   the local server to unload and reload GPU weights between checkpoints, so the fork resolves auth from `ctx.model`
+   first. On cloud providers (Claude, Codex, Gemini, etc.), the fork honors an explicit `progressModel` pin first and
+   then `FAST_PROGRESS_MODELS` (`google-ai-ultra/gemini-3.5-flash-lite`, `openai-codex/gpt-6-luna`, `openai-codex/gpt-5.4-mini`,
+   `anthropic/claude-haiku-5-5`, etc.) so frontier models do not burn quota or hit the 2s checkpoint timeout, falling back
+   to `ctx.model` only when no faster model has credentials.
 
 2. **The active task replaces pi's working status text** (`FooterProgressEngine.publish`).
    Upstream renders the task inside the footer, which grows to two lines when the terminal cannot fit everything and
